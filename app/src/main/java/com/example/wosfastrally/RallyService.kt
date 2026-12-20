@@ -47,6 +47,9 @@ class RallyService : AccessibilityService() {
     private var referencePixels: IntArray? = null
     private var referenceCaptureInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    // Normalized formation centers. F4 follows the spacing between F5 and F6.
+    private val formationX = linkedMapOf(4 to 0.40f, 5 to 0.50f, 6 to 0.60f, 7 to 0.705f)
+    private fun panelWidth() = dp(if (collapsed) 34 else 132)
     private var selected = 7
     private var testing = false
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
@@ -58,7 +61,7 @@ class RallyService : AccessibilityService() {
         super.onServiceConnected()
         removePanel()
         val prefs = getSharedPreferences("config", MODE_PRIVATE)
-        selected = prefs.getInt("activeFormation", 7).takeIf { it in 5..7 } ?: 7
+        selected = prefs.getInt("activeFormation", 7).takeIf { it in formationX } ?: 7
         collapsed = prefs.getBoolean("collapsed", false)
         detectionArmed = false
         // Old Deploy reference was accidentally captured on Target. Invalidate it.
@@ -78,7 +81,7 @@ class RallyService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(3), dp(3), dp(3), dp(3))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
             background = background(Color.rgb(24, 37, 47))
         }
         val handle = TextView(this).apply {
@@ -89,7 +92,7 @@ class RallyService : AccessibilityService() {
             setPadding(dp(3), dp(2), dp(3), dp(2))
         }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        header.addView(handle, LinearLayout.LayoutParams(0, dp(28), 1f))
+        header.addView(handle, LinearLayout.LayoutParams(0, dp(22), 1f))
         val toggle = TextView(this).apply {
             textSize = 14f
             gravity = Gravity.CENTER
@@ -101,7 +104,7 @@ class RallyService : AccessibilityService() {
                 updateCollapsed()
             }
         }
-        header.addView(toggle, LinearLayout.LayoutParams(dp(34), dp(28)))
+        header.addView(toggle, LinearLayout.LayoutParams(dp(28), dp(22)))
         collapseControl = toggle
         dragHandle = handle
         root.addView(header)
@@ -109,10 +112,11 @@ class RallyService : AccessibilityService() {
         bodyPanel = body
         root.addView(body)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (slot in 5..7) {
+        for (slot in formationX.keys) {
             val view = TextView(this).apply {
                 text = "F$slot"
-                textSize = 12f
+                textSize = 11f
+                maxLines = 1
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 isClickable = true
@@ -125,8 +129,8 @@ class RallyService : AccessibilityService() {
                     Log.i("WosFastRally", "Selected F$slot at ${SystemClock.elapsedRealtimeNanos()}")
                 }
             }
-            val lp = LinearLayout.LayoutParams(dp(49), dp(30))
-            if (slot != 5) lp.leftMargin = dp(3)
+            val lp = LinearLayout.LayoutParams(0, dp(26), 1f)
+            if (row.childCount > 0) lp.leftMargin = dp(2)
             row.addView(view, lp)
             slotViews[slot] = view
         }
@@ -160,7 +164,7 @@ class RallyService : AccessibilityService() {
                     background = background(Color.rgb(140, 65, 40))
                     status?.text = "Auto Deploy disabled"
                 } else if (referencePixels == null) {
-                    status?.text = "Save a Deploy reference first"
+                    status?.text = "Tap SAVE REF first"
                 } else {
                     targetAutoArmed = true
                     waitingForDeployExit = false
@@ -170,7 +174,7 @@ class RallyService : AccessibilityService() {
                         .putBoolean("persistentAutoDeploy", true).apply()
                     text = "AUTO: ON"
                     background = background(Color.rgb(22, 117, 72))
-                    status?.text = "Auto Deploy ON • Deploy match ≥96%"
+                    status?.text = "Auto ON • Match ≥96%"
                     probeFormation("auto-deploy-enabled")
                 }
             }
@@ -186,9 +190,9 @@ class RallyService : AccessibilityService() {
         // Timing stays available in logcat without taking overlay space.
         targetAutoButton = autoTarget
         // Start detection only after confirming the foreground window.
-        body.addView(autoTarget, LinearLayout.LayoutParams(-1, dp(30)).apply { topMargin = dp(3) })
+        body.addView(autoTarget, LinearLayout.LayoutParams(-1, dp(24)).apply { topMargin = dp(2) })
         val reference = TextView(this).apply {
-            text = if (referencePixels != null) "REF: SAVED ✓" else "SAVE DEPLOY REF"
+            text = if (referencePixels != null) "REF: SAVED ✓" else "SAVE REF"
             textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -197,11 +201,11 @@ class RallyService : AccessibilityService() {
             setOnClickListener { captureTitleReference() }
         }
         referenceButton = reference
-        body.addView(reference, LinearLayout.LayoutParams(-1, dp(30)).apply { topMargin = dp(3) })
+        body.addView(reference, LinearLayout.LayoutParams(-1, dp(24)).apply { topMargin = dp(2) })
         refreshSelection()
         updateCollapsed()
         val windowParams = WindowManager.LayoutParams(
-            dp(if (collapsed) 44 else 170),
+            panelWidth(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -299,15 +303,15 @@ class RallyService : AccessibilityService() {
         dragHandle?.visibility = if (collapsed) View.GONE else View.VISIBLE
         collapseControl?.apply {
             text = if (collapsed) "F$selected" else "−"
-            textSize = if (collapsed) 15f else 14f
+            textSize = if (collapsed) 12f else 14f
             contentDescription = if (collapsed) "Expand overlay, F$selected" else "Collapse overlay"
             layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                width = dp(if (collapsed) 38 else 34)
-                height = dp(if (collapsed) 38 else 28)
+                width = dp(if (collapsed) 30 else 28)
+                height = dp(if (collapsed) 30 else 22)
             }
         }
         params?.let { p ->
-            p.width = dp(if (collapsed) 44 else 170)
+            p.width = panelWidth()
             panel?.let { view ->
                 try { wm?.updateViewLayout(view, p) } catch (_: Exception) {}
             }
@@ -329,7 +333,7 @@ class RallyService : AccessibilityService() {
         testing = true
         val selectStartNs = SystemClock.elapsedRealtimeNanos()
         status?.text = "Selecting F$formation..."
-        sendTap(width * when (formation) { 5 -> 0.50f; 6 -> 0.60f; else -> 0.705f },
+        sendTap(width * formationX.getValue(formation),
             height * 0.119f, onSuccess = {
                 val selectDoneNs = SystemClock.elapsedRealtimeNanos()
                 // Delay starts only after Android reports the formation gesture completed.
