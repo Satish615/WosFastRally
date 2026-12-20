@@ -384,7 +384,7 @@ class RallyService : AccessibilityService() {
                         testing = false
                         status?.text = "Deploy gesture cancelled/rejected"
                     })
-                }, 200L)
+                }, 100L)
             }, onFailure = {
                 testing = false
                 status?.text = "Formation gesture failed; Deploy skipped"
