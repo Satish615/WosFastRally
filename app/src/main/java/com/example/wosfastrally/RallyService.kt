@@ -185,7 +185,7 @@ class RallyService : AccessibilityService() {
         latencyReport = timingView
         // Timing stays available in logcat without taking overlay space.
         targetAutoButton = autoTarget
-        if (targetAutoArmed) mainHandler.postDelayed(targetRetry, 400L)
+        // Start detection only after confirming the foreground window.
         body.addView(autoTarget, LinearLayout.LayoutParams(-1, dp(30)).apply { topMargin = dp(3) })
         val reference = TextView(this).apply {
             text = if (referencePixels != null) "REF: SAVED ✓" else "SAVE DEPLOY REF"
@@ -273,7 +273,13 @@ class RallyService : AccessibilityService() {
                 else -> false
             }
         }
-        try { wm?.addView(root, windowParams); panel = root; updateCollapsed() }
+        root.visibility = View.GONE
+        try {
+            wm?.addView(root, windowParams)
+            panel = root
+            updateCollapsed()
+            setGameActive(gameIsForeground())
+        }
         catch (e: Exception) { Log.e("WosFastRally", "Unable to add overlay", e) }
     }
 
@@ -312,7 +318,8 @@ class RallyService : AccessibilityService() {
     private fun ms(a: Long, b: Long) = (b - a).coerceAtLeast(0L) / 1_000_000L
     private fun selectAndDeploy(timing: DeployTiming? = null) {
         if (testing) return
-        if ("com.gof.global" !in detectedPackages()) {
+        val token = session
+        if (!inGame(token)) {
             status?.text = "WOS not detected; no taps sent"
             return
         }
@@ -326,8 +333,8 @@ class RallyService : AccessibilityService() {
             height * 0.119f, onSuccess = {
                 val selectDoneNs = SystemClock.elapsedRealtimeNanos()
                 // Delay starts only after Android reports the formation gesture completed.
-                Handler(Looper.getMainLooper()).postDelayed({
-                    if ("com.gof.global" !in detectedPackages()) {
+                mainHandler.postDelayed({
+                    if (!inGame(token)) {
                         testing = false
                         status?.text = "Game not detected; Deploy cancelled"
                         return@postDelayed
@@ -360,24 +367,40 @@ class RallyService : AccessibilityService() {
     }
 
     private fun sendTap(x: Float, y: Float, onSuccess: () -> Unit, onFailure: () -> Unit) {
+        val gestureSession = session
+        if (!inGame(gestureSession)) return onFailure()
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(
                 Path().apply { moveTo(x, y) }, 0L, 65L))
             .build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) = onSuccess()
-            override fun onCancelled(gestureDescription: GestureDescription?) = onFailure()
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (gestureSession == session) onSuccess()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (gestureSession == session) onFailure()
+            }
         }, Handler(Looper.getMainLooper()))
         if (!accepted) onFailure()
     }
 
-    private fun detectedPackages(): Set<String> {
-        val found = linkedSetOf<String>()
-        rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let(found::add)
-        windows?.forEach { window ->
-            window.root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let(found::add)
-        }
-        return found
+    private var gameActiveNow = false
+    private var session = 0L
+
+    private fun gameIsForeground() =
+        rootInActiveWindow?.packageName?.toString() == "com.gof.global"
+
+    private fun inGame(token: Long) =
+        token == session && gameActiveNow && gameIsForeground()
+
+    private fun setGameActive(active: Boolean) {
+        if (gameActiveNow == active) return
+        gameActiveNow = active
+        session++
+        panel?.visibility = if (active) View.VISIBLE else View.GONE
+        mainHandler.removeCallbacksAndMessages(null)
+        testing = false
+        if (active) scheduleTargetRetry(400L)
     }
 
     // Fixed-size normalized crop of the top-left title, excluding the back arrow.
@@ -428,11 +451,14 @@ class RallyService : AccessibilityService() {
             status?.text = "Open WOS Deploy-title screen first"
             return
         }
+        val captureSession = session
+        if (!inGame(captureSession)) return
         try {
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
                         try {
+                            if (!inGame(captureSession)) return
                             val bitmap = android.graphics.Bitmap.wrapHardwareBuffer(
                                 result.hardwareBuffer, result.colorSpace)
                             if (bitmap == null) {
@@ -461,11 +487,11 @@ class RallyService : AccessibilityService() {
 
     private fun scheduleTargetRetry(delayMs: Long = 350L) {
         mainHandler.removeCallbacks(targetRetry)
-        if (targetAutoArmed) mainHandler.postDelayed(targetRetry, delayMs)
+        if (gameActiveNow && targetAutoArmed) mainHandler.postDelayed(targetRetry, delayMs)
     }
 
     private fun probeFormation(trigger: String) {
-        if (!detectionArmed || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || screenshotInFlight) return
+        if (!gameActiveNow || !detectionArmed || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || screenshotInFlight) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastProbeMs < 350L) {
             scheduleTargetRetry(350L - (now - lastProbeMs) + 20L)
@@ -476,7 +502,7 @@ class RallyService : AccessibilityService() {
         val gameActive = root?.packageName?.toString() == "com.gof.global"
         if (!gameActive) {
             status?.text = "Detection: WOS not foreground"
-            scheduleTargetRetry(400L)
+            setGameActive(false)
             return
         }
         // Unity may not expose the title in its accessibility hierarchy.
@@ -490,6 +516,8 @@ class RallyService : AccessibilityService() {
         }
         root?.let { collect(it, 0) }
         val started = SystemClock.elapsedRealtimeNanos()
+        val captureSession = session
+        if (!inGame(captureSession)) return
         screenshotInFlight = true
         try {
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
@@ -497,6 +525,7 @@ class RallyService : AccessibilityService() {
                     override fun onSuccess(result: ScreenshotResult) {
                         val buffer = result.hardwareBuffer
                         try {
+                            if (!inGame(captureSession)) return
                             val bitmap = android.graphics.Bitmap.wrapHardwareBuffer(
                                 buffer, result.colorSpace)
                             // Sample Deploy title only; screenshots are not stored or uploaded.
@@ -559,15 +588,20 @@ class RallyService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
-        if (detectionArmed && pkg == "com.gof.global" &&
-            (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-             event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
+        if (event == null || panel == null) return
+        val fromGame = event.packageName?.toString() == "com.gof.global"
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                fromGame != gameActiveNow)) {
+            setGameActive(gameIsForeground())
+        }
+        if (gameActiveNow && fromGame && detectionArmed) {
             probeFormation("accessibility-event")
         }
     }
-    override fun onInterrupt() {}
+    override fun onInterrupt() { setGameActive(false) }
     private fun removePanel() {
+        setGameActive(false)
         panel?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
         panel = null
         slotViews.clear()
