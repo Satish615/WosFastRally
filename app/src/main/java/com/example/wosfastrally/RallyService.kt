@@ -26,6 +26,10 @@ import kotlin.math.roundToInt
 class RallyService : AccessibilityService() {
     private var wm: WindowManager? = null
     private var panel: LinearLayout? = null
+    private val idleAlpha = 0.5f
+    private val fadePanel = Runnable {
+        panel?.animate()?.alpha(idleAlpha)?.setDuration(200L)?.start()
+    }
     private var params: WindowManager.LayoutParams? = null
     private val slotViews = mutableMapOf<Int, TextView>()
     private var status: TextView? = null
@@ -79,7 +83,25 @@ class RallyService : AccessibilityService() {
             return
         }
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        val root = LinearLayout(this).apply {
+        // Observe the whole gesture without replacing child click or drag listeners.
+        val root = object : LinearLayout(this@RallyService) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mainHandler.removeCallbacks(fadePanel)
+                        animate().cancel()
+                        alpha = 1f
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (gameActiveNow) mainHandler.postDelayed(fadePanel, 1500L)
+                    }
+                }
+                return super.dispatchTouchEvent(event)
+            }
+        }.apply {
+            // Handle touches on empty padding so the panel also receives their UP.
+            isClickable = true
+            alpha = idleAlpha
             orientation = LinearLayout.VERTICAL
             setPadding(dp(2), dp(2), dp(2), dp(2))
             background = background(Color.rgb(24, 37, 47))
@@ -291,7 +313,6 @@ class RallyService : AccessibilityService() {
         slotViews.forEach { (slot, view) ->
             val active = slot == selected
             view.background = background(if (active) Color.rgb(22, 147, 78) else Color.rgb(75, 87, 99))
-            view.alpha = if (active) 1f else 0.92f
             view.isSelected = active
         }
         status?.text = "F$selected • Auto ${if (targetAutoArmed) "ON" else "OFF"}"
@@ -401,7 +422,11 @@ class RallyService : AccessibilityService() {
         if (gameActiveNow == active) return
         gameActiveNow = active
         session++
-        panel?.visibility = if (active) View.VISIBLE else View.GONE
+        panel?.apply {
+            animate().cancel()
+            alpha = idleAlpha
+            visibility = if (active) View.VISIBLE else View.GONE
+        }
         mainHandler.removeCallbacksAndMessages(null)
         testing = false
         if (active) scheduleTargetRetry(400L)
