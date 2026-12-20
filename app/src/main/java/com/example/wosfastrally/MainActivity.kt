@@ -32,8 +32,8 @@ class MainActivity : Activity() {
         label("Quick setup")
         label("1. Grant floating overlay and accessibility permissions.\n" +
             "2. Open Whiteout Survival and expand the floating panel.\n" +
-            "3. On the game's Deploy formation screen, tap SAVE DEPLOY REF once.\n" +
-            "4. Choose F5, F6, or F7 and turn AUTO ON.\n" +
+            "3. On the game's Deploy formation screen, tap SAVE REF once.\n" +
+            "4. Choose F4, F5, F6, or F7 and turn AUTO ON.\n" +
             "5. Collapse or drag the panel out of the way. Auto Deploy stays enabled " +
             "until you switch it off.", 14f)
 
